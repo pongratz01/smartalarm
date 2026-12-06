@@ -176,3 +176,69 @@ async def test_arm_blocked_by_open_door(hass, setup):
     assert res["ok"]
     await hass.services.async_call(DOMAIN, "disarm", {}, blocking=True)
     assert hass.states.get("alarm_control_panel.smartalarm").state == "disarmed"
+
+
+XS = "Smoke Alarm(SBS501599E089_00000001)"
+XS_ENTITIES = [  # (object id, name suffix, device_class, state, entity_category)
+    ("xs1_smoke", "Smoke Status", "smoke", "off", None),
+    ("xs1_battery", "Battery Status", "battery", "off", "diagnostic"),
+    ("xs1_eol", "End of Life", "problem", "off", "diagnostic"),
+    ("xs1_online", "Online Status", "connectivity", "on", "diagnostic"),
+    ("xs1_fault", "Smoke Fault Status", "smoke", "off", None),   # wrong device_class on purpose
+]
+
+
+async def test_xsense_device_grouping(hass, hass_ws_client, freezer, hass_storage):
+    from homeassistant.helpers.entity import EntityCategory
+    reg, dreg = er.async_get(hass), dr.async_get(hass)
+    cfg = MockConfigEntry(domain="mqtt")
+    cfg.add_to_hass(hass)
+    dev = dreg.async_get_or_create(config_entry_id=cfg.entry_id, identifiers={("mqtt", "xs1")}, name=XS)
+    for oid, suffix, dc, state, cat in XS_ENTITIES:
+        reg.async_get_or_create("binary_sensor", "mqtt", oid, suggested_object_id=oid, device_id=dev.id,
+                                entity_category=EntityCategory(cat) if cat else None)
+        hass.states.async_set(f"binary_sensor.{oid}", state, {"device_class": dc, "friendly_name": f"{XS} {suffix}"})
+    hass.states.async_set("binary_sensor.tuerglocke_debug", "on", {"device_class": "door", "friendly_name": "Türglocke Debug (device)"})
+    # config of 0.1.0: every entity of the detector stored as "smoke"
+    hass_storage["smartalarm.config"] = {"version": 1, "key": "smartalarm.config", "data": {
+        "settings": {}, "users": [], "sensors": [{"entity_id": f"binary_sensor.{o}", "type": "smoke"} for o, *_ in XS_ENTITIES]}}
+    hass.services.async_register("notify", "mobile_app_x", lambda call: calls.append(call))
+    calls = []
+    assert await async_setup_component(hass, "http", {})
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+
+    cfg_ = (await ws(client, 1, type="smartalarm/config"))["result"]
+    assert [s["entity_id"] for s in cfg_["sensors"]] == ["binary_sensor.xs1_smoke"]   # migrated
+    cand = (await ws(client, 2, type="smartalarm/candidates"))["result"]["sensors"]
+    ids = [c["entity_id"] for c in cand]
+    assert ids == ["binary_sensor.xs1_smoke"]   # fault, battery … and the doorbell debug are no sensors
+    c = cand[0]
+    assert c["auto_name"] == "Rauchmelder 1"
+    assert c["aux"] == {"battery": "binary_sensor.xs1_battery", "online": "binary_sensor.xs1_online",
+                        "fault": "binary_sensor.xs1_fault", "eol": "binary_sensor.xs1_eol"}
+
+    # health problems come from the same device
+    hass.states.async_set("binary_sensor.xs1_battery", "on", {"device_class": "battery"})
+    hass.states.async_set("binary_sensor.xs1_fault", "on", {"device_class": "smoke"})
+    await hass.async_block_till_done()
+    st = (await ws(client, 3, type="smartalarm/status"))["result"]
+    kinds = sorted(p["kind"] for p in st["problems"])
+    assert kinds == ["battery", "fault"] and not st["dangers"]
+    assert st["sensors"][0]["health"] == {"battery_low": True, "online": True, "fault": True, "eol": False}
+    assert any("Batterie fast leer" in p["text"] for p in st["problems"])
+
+    # online off -> offline after the limit, the real smoke status raises the alarm
+    hass.states.async_set("binary_sensor.xs1_online", "off", {"device_class": "connectivity"})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(minutes=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.xs1_smoke", "on", {"device_class": "smoke"})
+    await hass.async_block_till_done()
+    st = hass.data[DOMAIN]["manager"].status()   # the access token of the test client is expired after 31 min
+    assert "offline" in [p["kind"] for p in st["problems"]]
+    assert [d["entity_id"] for d in st["dangers"]] == ["binary_sensor.xs1_smoke"] and st["dangers"][0]["name"] == "Rauchmelder 1"

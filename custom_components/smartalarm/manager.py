@@ -35,7 +35,7 @@ from .const import (
     TYPE_LABEL,
 )
 from .engine import AlarmEngine, SensorCfg
-from .helpers import sensor_candidates, suggested_sensors
+from .helpers import aux_entity_ids, sensor_candidates, suggested_sensors
 from .store import SmartAlarmStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,13 +73,17 @@ class SmartAlarmManager:
         self._problem_sent: set[str] = set()
         self._unavail_since: dict[str, datetime] = {}
         self._sirens_on = False
+        self._cands: dict[str, dict] = {}
 
     # ================================================================ setup
     async def async_start(self) -> None:
         await self.store.async_load()
         self.engine = AlarmEngine(self.store.settings["modes"])
+        self.refresh_candidates()
         if self.store.sensors is None:
-            self.store.sensors = suggested_sensors(sensor_candidates(self.hass))
+            self.store.sensors = suggested_sensors(list(self._cands.values()))
+        else:
+            await self._migrate_sensors()
         self.engine.restore(self.store.runtime.get("engine") or {}, dt_util.parse_datetime)
         self._track_sensors()
         self._unsubs += [
@@ -103,6 +107,51 @@ class SmartAlarmManager:
             self._timer()
             self._timer = None
 
+    def refresh_candidates(self) -> list[dict]:
+        cands = sensor_candidates(self.hass)
+        self._cands = {c["entity_id"]: c for c in cands}
+        return cands
+
+    async def _migrate_sensors(self) -> None:
+        """0.1.0 took every entity of a detector as its own sensor (battery, online, fault …) – drop those."""
+        aux = aux_entity_ids(self.hass)
+        keep = [d for d in self.store.sensors if d.get("entity_id") not in aux]
+        if len(keep) != len(self.store.sensors):
+            _LOGGER.info("SmartAlarm: %d Batterie-/Status-Entitäten aus den Sensoren entfernt",
+                         len(self.store.sensors) - len(keep))
+            self.store.sensors = keep
+            await self.store.async_save()
+
+    def aux_of(self, entity_id: str) -> dict:
+        return (self._cands.get(entity_id) or {}).get("aux") or {}
+
+    def health(self, entity_id: str) -> dict:
+        """Battery / online / fault / end of life of the device a sensor belongs to."""
+        out: dict = {}
+        aux = self.aux_of(entity_id)
+        for role, eid in aux.items():
+            st = self.hass.states.get(eid)
+            if st is None or st.state in ("unknown",):
+                continue
+            if st.state == "unavailable":
+                if role == "online":
+                    out["online"] = False
+                continue
+            if role == "battery_pct":
+                try:
+                    out["battery_level"] = float(st.state)
+                except ValueError:
+                    pass
+            elif role == "battery":
+                out["battery_low"] = st.state == "on"
+            elif role == "online":
+                out["online"] = st.state == "on"
+            elif role == "fault":
+                out["fault"] = st.state == "on"
+            elif role == "eol":
+                out["eol"] = st.state == "on"
+        return out
+
     @callback
     def _track_sensors(self) -> None:
         for u in self._sensor_unsubs:
@@ -114,6 +163,7 @@ class SmartAlarmManager:
             self._sensor_unsubs.append(async_track_state_change_event(self.hass, ids, self._on_sensor))
         watch = list(self.persons()) + ([s["vacation_entity"]] if s.get("vacation_entity") else [])
         watch += list(s.get("locks") or [])
+        watch += [a for x in self.sensors() if x.enabled for a in self.aux_of(x.entity_id).values()]
         if watch:
             self._sensor_unsubs.append(async_track_state_change_event(self.hass, watch, self._on_watch))
 
@@ -133,6 +183,9 @@ class SmartAlarmManager:
         s = self.sensor(entity_id)
         if s and s.name:
             return s.name
+        c = self._cands.get(entity_id)
+        if c and c.get("auto_name"):
+            return c["auto_name"]
         st = self.hass.states.get(entity_id)
         return (st.attributes.get("friendly_name") if st else None) or entity_id
 
@@ -310,6 +363,8 @@ class SmartAlarmManager:
             arrived = new.state == "home" and (old is None or old.state != "home")
             if arrived:
                 self.hass.async_create_task(self._on_arrival(new.name))
+        if not eid.startswith(("person.", "lock.")):
+            self.hass.async_create_task(self._check_problems())
         self._check_presence()
         self._update()
 
@@ -422,6 +477,7 @@ class SmartAlarmManager:
             self.engine.grace_until = None
             self._persist()
         self._check_presence()
+        self.refresh_candidates()
         await self._check_problems()
         self._update()
 
@@ -430,30 +486,38 @@ class SmartAlarmManager:
         now = dt_util.now()
         probs: dict[str, dict] = {}
         limit = timedelta(minutes=float(s.get("unavailable_minutes") or 30))
-        cands = {c["entity_id"]: c for c in sensor_candidates(self.hass)}
+        bat_min = float(s.get("battery_min") or 15)
         for sc in self.sensors():
             if not sc.enabled:
                 continue
+            name = self.label(sc.entity_id)
+            h = self.health(sc.entity_id)
             st = self.hass.states.get(sc.entity_id)
-            if st is None or st.state in ("unavailable", "unknown"):
+            offline = st is None or st.state in ("unavailable", "unknown") or h.get("online") is False
+            if offline:
                 since = self._unavail_since.setdefault(sc.entity_id, now)
                 if now - since >= limit:
                     probs[f"offline:{sc.entity_id}"] = {"kind": "offline", "entity_id": sc.entity_id,
-                                                        "text": f"{self.label(sc.entity_id)} ist nicht erreichbar"}
-            bat = (cands.get(sc.entity_id) or {}).get("battery")
-            bst = self.hass.states.get(bat) if bat else None
-            try:
-                level = float(bst.state) if bst else None
-            except ValueError:
-                level = None
-            if level is not None and level < float(s.get("battery_min") or 15):
-                probs[f"battery:{bat}"] = {"kind": "battery", "entity_id": sc.entity_id, "level": level,
-                                           "text": f"{self.label(sc.entity_id)}: Batterie {int(level)} %"}
+                                                        "text": f"{name} ist nicht erreichbar"}
+            else:
+                self._unavail_since.pop(sc.entity_id, None)
+            level = h.get("battery_level")
+            if h.get("battery_low") or (level is not None and level < bat_min):
+                txt = f"{name}: Batterie {int(level)} %" if level is not None else f"{name}: Batterie fast leer"
+                probs[f"battery:{sc.entity_id}"] = {"kind": "battery", "entity_id": sc.entity_id, "level": level, "text": txt}
+            if h.get("fault"):
+                probs[f"fault:{sc.entity_id}"] = {"kind": "fault", "entity_id": sc.entity_id,
+                                                  "text": f"{name} meldet eine Störung"}
+            if h.get("eol"):
+                probs[f"eol:{sc.entity_id}"] = {"kind": "eol", "entity_id": sc.entity_id,
+                                                "text": f"{name}: Lebensdauer abgelaufen – Melder tauschen"}
         for key, p in probs.items():
             if key not in self._problem_sent:
                 self._problem_sent.add(key)
                 self.log("problem", p["text"])
-                await self.notify("problem", "SmartAlarm: Sensor-Problem", p["text"], tag=f"problem_{key}")
+                title = {"battery": "SmartAlarm: Batterie", "offline": "SmartAlarm: Melder offline",
+                         "fault": "SmartAlarm: Störung", "eol": "SmartAlarm: Melder tauschen"}.get(p["kind"], "SmartAlarm")
+                await self.notify("problem", title, p["text"], tag=f"problem_{key}")
         self._problem_sent &= set(probs)
         self._problems = probs
 
@@ -566,7 +630,8 @@ class SmartAlarmManager:
         self._update()
 
     async def async_save_sensors(self, sensors: list[dict]) -> None:
-        self.store.sensors = sensors
+        aux = aux_entity_ids(self.hass)
+        self.store.sensors = [x for x in sensors if x["entity_id"] not in aux]
         await self.store.async_save()
         self._track_sensors()
         self._update()
@@ -642,6 +707,8 @@ class SmartAlarmManager:
                 "entity_id": s.entity_id, "type": s.type, "name": self.label(s.entity_id),
                 "state": st.state if st else "unavailable", "changed": st.last_changed.isoformat() if st else None,
                 "armed": e.active and s.armed_in(e.mode), "bypassed": s.entity_id in e.bypassed, "enabled": s.enabled,
+                "health": self.health(s.entity_id),
+                "area": (self._cands.get(s.entity_id) or {}).get("area"),
             })
         persons = []
         for p in self.persons():

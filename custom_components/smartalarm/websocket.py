@@ -19,9 +19,9 @@ from .const import (
     TYPES,
 )
 from .engine import SensorCfg
-from .helpers import entity_options, sensor_candidates
+from .helpers import entity_options
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def _mgr(hass: HomeAssistant):
@@ -59,7 +59,7 @@ def ws_config(hass, connection, msg):
 @websocket_api.websocket_command({vol.Required("type"): "smartalarm/candidates"})
 @callback
 def ws_candidates(hass, connection, msg):
-    connection.send_result(msg["id"], {"sensors": sensor_candidates(hass), "options": entity_options(hass)})
+    connection.send_result(msg["id"], {"sensors": _mgr(hass).refresh_candidates(), "options": entity_options(hass)})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "smartalarm/status"})

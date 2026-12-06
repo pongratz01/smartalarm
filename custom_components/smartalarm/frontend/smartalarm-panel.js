@@ -270,7 +270,8 @@ table.data td.r, table.data th.r { text-align:right; }
 .mchips { display:inline-flex; gap:6px; flex-wrap:wrap; } .mchip { border:1px solid var(--line); background:var(--card); border-radius:999px; padding:4px 10px; cursor:pointer; font-size:13px; color:var(--ink2); display:inline-flex; gap:4px; align-items:center; }
 .mchip.on { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
 label.mini { display:inline-flex; align-items:center; gap:6px; font-size:13.5px; cursor:pointer; } label.mini input { width:auto; }
-.plat { font-weight:500; } .picker { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .picker select { max-width:320px; }
+.plat { font-weight:500; } .hchips { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; } .hchip { font-size:11.5px; padding:1px 7px; }
+.hchips:empty { display:none; } .sninput { width:210px; } .picker { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .picker select { max-width:320px; }
 .section .ic { vertical-align:-3px; } .stabs { margin-bottom:6px; } code { background:var(--card2); padding:1px 5px; border-radius:5px; font-size:12.5px; }
 `;
 
@@ -316,6 +317,26 @@ class SmartAlarmPanel extends HTMLElement {
   greeting() { const h = new Date().getHours(); return h < 11 ? "Guten Morgen" : h < 18 ? "Guten Tag" : "Guten Abend"; }
   ml(m) { return (this.config.mode_label || {})[m] || m; }
   tl(t) { return (this.config.type_label || {})[t] || t; }
+  healthOf(eid) {
+    const x = this.status && this.status.sensors.find((y) => y.entity_id === eid); if (x && x.health) return x.health;
+    const aux = (this.candOf(eid).aux) || {}; const h = {}; const st = (e) => (this.hass.states[e] || {}).state;
+    if (aux.battery_pct && !isNaN(parseFloat(st(aux.battery_pct)))) h.battery_level = parseFloat(st(aux.battery_pct));
+    if (aux.battery && st(aux.battery)) h.battery_low = st(aux.battery) === "on";
+    if (aux.online && st(aux.online)) h.online = st(aux.online) === "on";
+    if (aux.fault && st(aux.fault)) h.fault = st(aux.fault) === "on";
+    if (aux.eol && st(aux.eol)) h.eol = st(aux.eol) === "on";
+    return h;
+  }
+  healthChips(eid, full = false) {
+    const h = this.healthOf(eid); const out = [];
+    const min = (this.config.settings.battery_min || 15);
+    if (h.battery_level != null) out.push([h.battery_level < min ? "warnb" : "ok", "battery", `${Math.round(h.battery_level)} %`]);
+    else if (h.battery_low != null) out.push([h.battery_low ? "warnb" : "ok", "battery", h.battery_low ? "Batterie leer" : "Batterie OK"]);
+    if (h.online === false) out.push(["warnb", "wifioff", "offline"]); else if (h.online && full) out.push(["ok", "check", "online"]);
+    if (h.fault) out.push(["badb", "alert", "Störung"]); else if (h.fault === false && full) out.push(["ok", "check", "keine Störung"]);
+    if (h.eol) out.push(["badb", "alert", "Lebensdauer abgelaufen"]);
+    return out.map(([c, i, t]) => `<span class="badge hchip ${c}">${icon(i, 13)} ${esc(t)}</span>`).join("");
+  }
   candOf(eid) { return ((this.cand && this.cand.sensors) || []).find((c) => c.entity_id === eid) || {}; }
 
   go(view) {
@@ -458,7 +479,9 @@ class SmartAlarmPanel extends HTMLElement {
       if (s.away_since && this.config.settings.auto_arm) out.push(["blue", "walk", "Niemand zu Hause", `SmartAlarm schaltet ${this.config.settings.auto_arm_minutes} Minuten nach dem Gehen automatisch scharf.`]);
     }
     if (s.bypassed.length && s.state !== "disarmed") out.push(["blue", "window", `Ignoriert: ${s.bypassed.map((e) => this.name(e)).join(", ")}`, "War beim Scharfschalten offen – wird erst nach dem Unscharfschalten wieder überwacht."]);
-    for (const p of s.problems) out.push(["warn", p.kind === "battery" ? "battery" : "wifioff", p.text, p.kind === "battery" ? "Bitte bald die Batterie tauschen." : "Bitte prüfen – solange kann dieser Sensor keinen Alarm auslösen."]);
+    const PD = { battery: ["warn", "battery", "Bitte bald die Batterie tauschen."], offline: ["warn", "wifioff", "Bitte prüfen – solange kann dieser Melder keinen Alarm auslösen."],
+      fault: ["bad", "alert", "Der Melder meldet selbst einen Fehler – bitte prüfen (X-Sense-App)."], eol: ["bad", "alert", "Die Lebensdauer des Melders ist abgelaufen – bitte austauschen."] };
+    for (const p of s.problems) { const [c, i, d] = PD[p.kind] || PD.offline; out.push([c, i, p.text, d]); }
     if (!out.length) return "";
     return `<div class="section">Hinweise</div><div class="notes">${out.map(([c, i, t, d]) => `<div class="note n-${c}"><div class="ico">${icon(i, 18)}</div><div><div class="t">${esc(t)}</div><div class="d">${esc(d)}</div></div></div>`).join("")}</div>`;
   }
@@ -513,7 +536,7 @@ class SmartAlarmPanel extends HTMLElement {
     const list = s.sensors.filter((x) => !fl || fl.includes(x.type));
     if (!list.length) return `<div class="empty">Keine Sensoren${this.isAdmin ? " – unter Einstellungen → Sensoren auswählen." : "."}</div>`;
     const byArea = {};
-    for (const x of list) { const a = this.candOf(x.entity_id).area || "Ohne Bereich"; (byArea[a] = byArea[a] || []).push(x); }
+    for (const x of list) { const a = x.area || this.candOf(x.entity_id).area || "Ohne Bereich"; (byArea[a] = byArea[a] || []).push(x); }
     return `<div class="grid">${Object.keys(byArea).sort((a, b) => a === "Ohne Bereich" ? 1 : b === "Ohne Bereich" ? -1 : a.localeCompare(b)).map((a) => `<div class="card">
       <div class="h2">${esc(a)}</div>${byArea[a].map((x) => {
         const off = ["unavailable", "unknown"].includes(x.state); const on = x.state === "on";
@@ -521,7 +544,7 @@ class SmartAlarmPanel extends HTMLElement {
         const word = off ? "offline" : (STATE_WORD[x.type] || STATE_WORD.other)[on ? 1 : 0];
         const c = this.candOf(x.entity_id);
         return `<div class="srow ${x.enabled ? "" : "dim"}"><span class="sico ${on ? (danger ? "bad" : "warn") : off ? "off" : ""}">${icon(x.type, 18)}</span>
-          <div class="sname">${esc(x.name)}<div class="sub">${this.tl(x.type)}${c.platform ? ` · ${c.platform === "mqtt" ? "MQTT" : c.platform === "xsense" ? "X-Sense Cloud" : esc(c.platform)}` : ""}${x.changed ? ` · ${ago(x.changed)}` : ""}</div></div>
+          <div class="sname">${esc(x.name)}<div class="sub">${this.tl(x.type)}${c.platform ? ` · ${c.platform === "mqtt" ? "MQTT" : c.platform === "xsense" ? "X-Sense Cloud" : esc(c.platform)}` : ""}${x.changed ? ` · ${ago(x.changed)}` : ""}</div><div class="hchips">${this.healthChips(x.entity_id)}</div></div>
           <div class="sstate"><span class="badge ${off ? "warnb" : on ? (danger ? "badb" : "warnb") : "ok"}">${esc(word)}</span>
           ${danger ? `<span class="tag">24/7</span>` : x.bypassed ? `<span class="tag">ignoriert</span>` : x.armed ? `<span class="tag armed">scharf</span>` : ""}</div></div>`; }).join("")}</div>`).join("")}</div>`;
   }
@@ -579,9 +602,12 @@ class SmartAlarmPanel extends HTMLElement {
     const plat = c.platform === "mqtt" ? "MQTT" : c.platform === "xsense" ? "X-Sense Cloud" : c.platform || (d.missing ? "fehlt" : "");
     return `<div class="sedit ${d.on ? "" : "dim"}">
       <label class="switch"><input type="checkbox" data-act="sens" data-i="${i}" data-f="on" ${d.on ? "checked" : ""}><span></span></label>
-      <div class="sname">${esc(c.name || this.name(d.entity_id))}
-        <div class="sub">${esc(c.area || "ohne Bereich")} · <span class="plat">${esc(plat)}</span>${c.duplicate ? ` <span class="badge warnb">doppelt</span>` : ""}${d.missing ? ` <span class="badge badb">nicht gefunden</span>` : ""}${c.battery ? ` · ${icon("battery", 14)} ${esc((this.hass.states[c.battery] || {}).state || "–")} %` : ""}</div></div>
+      <div class="sname">${esc(d.name || c.auto_name || c.name || this.name(d.entity_id))}
+        <div class="sub">${esc(c.area || "ohne Bereich")} · <span class="plat">${esc(plat)}</span>${c.duplicate ? ` <span class="badge warnb">doppelt</span>` : ""}${d.missing ? ` <span class="badge badb">nicht gefunden</span>` : ""}
+          ${c.device_name && (c.auto_name || "") !== c.device_name ? ` · <span title="${esc(c.entity_id)}">${esc(c.device_name)}</span>` : ""}</div>
+        <div class="hchips">${this.healthChips(d.entity_id, true)}</div></div>
       ${d.on ? `<div class="sopts">
+        <input class="sninput" placeholder="${esc(c.auto_name || c.name || "Name")}" value="${esc(d.name || "")}" data-act="sens" data-i="${i}" data-f="name" title="Eigener Name (leer = automatisch)">
         <select data-act="sens" data-i="${i}" data-f="type">${this.config.types.map((t) => `<option value="${t}" ${t === d.type ? "selected" : ""}>${this.tl(t)}</option>`).join("")}</select>
         ${danger ? `<span class="tag">immer scharf</span>` : `<span class="mchips">${this.config.modes.map((m) => `<button class="mchip ${d.modes.includes(m) ? "on" : ""}" data-act="sensmode" data-i="${i}" data-m="${m}" title="${this.ml(m)}">${icon(MODE_ICON[m], 14)} ${this.ml(m)}</button>`).join("")}</span>
         <label class="mini" title="Beim Öffnen läuft die Eingangsverzögerung (z. B. Haustür)"><input type="checkbox" data-act="sens" data-i="${i}" data-f="delay" ${d.delay ? "checked" : ""}> Eingangsverzögerung</label>
@@ -706,7 +732,8 @@ class SmartAlarmPanel extends HTMLElement {
     if (act === "pickdel") return this._ch(() => { if (d.single) this.sdraft[d.key] = ""; else this.sdraft[d.key] = (this.sdraft[d.key] || []).filter((x) => x !== d.e); });
     if (act === "listtoggle") return this._ch(() => { const l = new Set(this.sdraft[d.key] || []); l.has(d.v) ? l.delete(d.v) : l.add(d.v); this.sdraft[d.key] = [...l]; });
     if (act === "sens") return this._ch(() => { const s = this.sensDraft[+d.i]; const v = el.type === "checkbox" ? el.checked : el.value;
-      if (d.f === "type" && v !== s.type) { const df = this._defaultsFor({ entity_id: s.entity_id, type: v }); Object.assign(s, { type: v, modes: df.modes, delay: df.delay, allow_open: df.allow_open }); }
+      if (d.f === "name") s.name = v.trim();
+      else if (d.f === "type" && v !== s.type) { const df = this._defaultsFor({ entity_id: s.entity_id, type: v }); Object.assign(s, { type: v, modes: df.modes, delay: df.delay, allow_open: df.allow_open }); }
       else s[d.f] = v; });
     if (act === "sensmode") return this._ch(() => { const s = this.sensDraft[+d.i]; s.modes = s.modes.includes(d.m) ? s.modes.filter((x) => x !== d.m) : [...s.modes, d.m]; });
     if (act === "user") return this._ch(() => { const u = this.usersDraft[+d.i]; u[d.f] = el.type === "checkbox" ? el.checked : el.value; });
