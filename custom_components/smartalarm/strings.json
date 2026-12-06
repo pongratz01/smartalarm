@@ -1,0 +1,85 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "SmartAlarm",
+        "description": "Set up SmartAlarm. Everything else is configured in the “Alarm” panel."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "SmartAlarm is already set up."
+    }
+  },
+  "entity": {
+    "alarm_control_panel": {
+      "panel": {
+        "name": "SmartAlarm"
+      }
+    },
+    "binary_sensor": {
+      "danger": {
+        "name": "Danger (smoke, heat, CO, water)"
+      },
+      "open": {
+        "name": "Door or window open"
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "away": "Away",
+        "night": "Night",
+        "vacation": "Vacation"
+      }
+    }
+  },
+  "services": {
+    "arm": {
+      "name": "Arm",
+      "description": "Arms SmartAlarm (no code).",
+      "fields": {
+        "mode": {
+          "name": "Mode",
+          "description": "Away, night or vacation."
+        },
+        "force": {
+          "name": "Ignore open sensors",
+          "description": "Arm even if a sensor that should be closed is open."
+        },
+        "skip_delay": {
+          "name": "Skip exit delay",
+          "description": "Arm immediately."
+        },
+        "by": {
+          "name": "By",
+          "description": "Name for the history."
+        }
+      }
+    },
+    "disarm": {
+      "name": "Disarm",
+      "description": "Disarms SmartAlarm (no code).",
+      "fields": {
+        "by": {
+          "name": "By",
+          "description": "Name for the history."
+        }
+      }
+    },
+    "silence": {
+      "name": "Silence sirens",
+      "description": "Turns the sirens off, the alarm stays active."
+    },
+    "panic": {
+      "name": "Panic alarm",
+      "description": "Triggers the alarm immediately.",
+      "fields": {
+        "by": {
+          "name": "By",
+          "description": "Name for the history."
+        }
+      }
+    }
+  }
+}

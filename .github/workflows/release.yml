@@ -1,0 +1,38 @@
+name: Release
+# Creates a GitHub release "vX.Y.Z" automatically whenever the version in
+# manifest.json changes on main. HACS then shows real version numbers.
+on:
+  push:
+    branches: [main]
+    paths: [custom_components/smartalarm/manifest.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version lesen
+        id: v
+        run: echo "version=$(python3 -c 'import json;print(json.load(open("custom_components/smartalarm/manifest.json"))["version"])')" >> "$GITHUB_OUTPUT"
+      - name: Release anlegen (falls neu)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG gibt es schon."
+            exit 0
+          fi
+          python3 - "$VERSION" > notes.md <<'PY'
+          import re, sys
+          text = open("custom_components/smartalarm/CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(r"^## " + re.escape(sys.argv[1]) + r"\b.*?\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+          print(m.group(1).strip() if m else "Siehe CHANGELOG.md")
+          PY
+          (cd custom_components/smartalarm && zip -qr ../../smartalarm.zip .)
+          gh release create "$TAG" smartalarm.zip --title "SmartAlarm ${VERSION}" --notes-file notes.md --target "$GITHUB_SHA"

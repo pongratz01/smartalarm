@@ -1,0 +1,33 @@
+arm:
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options:
+            - away
+            - night
+            - vacation
+          translation_key: mode
+    force:
+      default: false
+      selector:
+        boolean:
+    skip_delay:
+      default: false
+      selector:
+        boolean:
+    by:
+      selector:
+        text:
+disarm:
+  fields:
+    by:
+      selector:
+        text:
+silence:
+panic:
+  fields:
+    by:
+      selector:
+        text:

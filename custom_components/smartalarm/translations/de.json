@@ -1,0 +1,85 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "SmartAlarm",
+        "description": "SmartAlarm einrichten. Alles Weitere stellst du danach im Menüpunkt „Alarmanlage“ ein."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "SmartAlarm ist bereits eingerichtet."
+    }
+  },
+  "entity": {
+    "alarm_control_panel": {
+      "panel": {
+        "name": "SmartAlarm"
+      }
+    },
+    "binary_sensor": {
+      "danger": {
+        "name": "Gefahr (Rauch, Hitze, CO, Wasser)"
+      },
+      "open": {
+        "name": "Tür oder Fenster offen"
+      }
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "away": "Abwesend",
+        "night": "Nacht",
+        "vacation": "Urlaub"
+      }
+    }
+  },
+  "services": {
+    "arm": {
+      "name": "Scharf schalten",
+      "description": "Schaltet SmartAlarm scharf (ohne Code).",
+      "fields": {
+        "mode": {
+          "name": "Modus",
+          "description": "Abwesend, Nacht oder Urlaub."
+        },
+        "force": {
+          "name": "Offene Sensoren ignorieren",
+          "description": "Auch scharf schalten, wenn ein Sensor offen ist, der geschlossen sein müsste."
+        },
+        "skip_delay": {
+          "name": "Ohne Ausgangsverzögerung",
+          "description": "Sofort scharf."
+        },
+        "by": {
+          "name": "Von",
+          "description": "Name für den Verlauf."
+        }
+      }
+    },
+    "disarm": {
+      "name": "Unscharf schalten",
+      "description": "Schaltet SmartAlarm unscharf (ohne Code).",
+      "fields": {
+        "by": {
+          "name": "Von",
+          "description": "Name für den Verlauf."
+        }
+      }
+    },
+    "silence": {
+      "name": "Sirene aus",
+      "description": "Schaltet die Sirenen ab, der Alarm bleibt bestehen."
+    },
+    "panic": {
+      "name": "Panikalarm",
+      "description": "Löst sofort einen Alarm aus.",
+      "fields": {
+        "by": {
+          "name": "Von",
+          "description": "Name für den Verlauf."
+        }
+      }
+    }
+  }
+}
